@@ -10,6 +10,7 @@
 
 ### 1. 📦 [`SAP`](./01_SAP)
 - [`Excel-Data-Manager`](./01_SAP/Excel-Data-Manager): OLE 및 CL_GUI를 활용한 엑셀 템플릿 다운로드 및 데이터 정합성 검증/저장 통합 프로그램
+- [`Excel-Data-Manager`](./01_SAP/Excel-Data-Manager): OLE 및 CL_GUI를 활용한 엑셀 템플릿 다운로드 및 데이터 정합성 검증/저장 통합 프로그램
 
 
 ### 2. 🐍 [`Python-Data`](./02_Python-Data)
@@ -25,19 +26,14 @@
 - [`ERP_Interface_Service.java`](./04_Java-Practice/ERP_Interface_Service.java): Class 상속, Static 초기화 블록, Try-Catch 예외 처리 흐름 분석
 ---
 ## 💡 Troubleshooting & Learnings (주요 문제 해결 기록)
-
-#### 1. [SAP ABAP] 클래스 메소드 호출 시 파라미터 전달 및 오류 디버깅
-- **이슈**: `CL_GUI_FRONTEND_SERVICES` 클래스를 활용해 파일/폴더 경로 팝업창을 띄우는 과정에서 최초 경로(`INITIAL_FOLDER`) 전달 값 미설정으로 인한 실행 예외 발생
-- **해결**: Breakpoint를 설정하여 디버깅 모드로 진입 후, 메소드로 전달되는 파라미터(`CHANGING`, `EXPORTING`)의 데이터 타입과 초기화 구문을 점검하고, 시스템 변수 동작을 손으로 직접 추적하며 데이터가 정상 전달되도록 수정
-
-#### 2. [MariaDB] Multi-Table JOIN 시 데이터 누락 방지
+#### 1. [MariaDB] Multi-Table JOIN 시 데이터 누락 방지
 - **이슈**: 주문 테이블과 실적 테이블 JOIN 시, 미입고 상태인 오더 건이 INNER JOIN 조건에 의해 조회 대상에서 누락되는 현상 분석
 - **해결**: 기준 테이블(주문 건) 전체를 보존하기 위해 LEFT JOIN으로 변경하고, `IFNULL` 함수를 적용하여 미입고 건의 수량을 0으로 가공 처리하여 데이터 완전성 확보
 
-#### 3. [Python] Machine Learning 모델 투입 전 데이터 이상치(Outlier) 편향 방지
+#### 2. [Python] Machine Learning 모델 투입 전 데이터 이상치(Outlier) 편향 방지
 - **이슈**: 수치형 데이터에 극단적으로 큰 이상치가 포함되어 있어 `StandardScaler` 적용 시 평균과 표준편차가 왜곡되는 문제 발생
 - **해결**: 사전에 사분위수 범위(IQR, Interquartile Range)를 산출하여 상한을 초과하는 이상치를 Clipping(상한값 대체) 처리한 후 스케일링을 진행하여 모델 분석 안정성 확보
 
-#### 4. [Java] 0으로 나누기 연산 예외(ArithmeticException) 방어
+#### 3. [Java] 0으로 나누기 연산 예외(ArithmeticException) 방어
 - **이슈**: 수량 계산 로직 수행 중 단위 수량이 0으로 전달될 경우 `ArithmeticException`이 발생하여 시스템이 비정상 종료될 위험 분석
 - **해결**: `try-catch-finally` 예외 처리 블록을 도입하여 예외 발생 시 기본값(Default)을 할당하고, 성공/실패 여부와 무관하게 시스템 로그가 안전하게 남도록 예외 방어 로직 구현
