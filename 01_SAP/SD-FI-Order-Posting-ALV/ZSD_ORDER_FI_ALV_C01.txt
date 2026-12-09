@@ -1,0 +1,30 @@
+*&---------------------------------------------------------------------*
+*&  Include           ZSD_ORDER_FI_ALV_C01
+*&---------------------------------------------------------------------*
+*& 역할: ALV Grid 이벤트 핸들러 로컬 클래스 정의 및 구현
+*&       (사용자가 ALV 행/셀을 더블클릭할 때 호출되어 F01 루틴으로 위임)
+*&---------------------------------------------------------------------*
+
+*----------------------------------------------------------------------*
+* 1. 클래스 정의부 (DEFINITION) - 어떤 이벤트를 처리할지 선언
+*----------------------------------------------------------------------*
+CLASS lcl_event_handler DEFINITION FINAL.
+  PUBLIC SECTION.
+    " cl_gui_alv_grid의 DOUBLE_CLICK 이벤트가 발생할 때 실행될 메서드 선언
+    METHODS handle_double_click
+      FOR EVENT double_click OF cl_gui_alv_grid
+      IMPORTING e_row     " 클릭된 행 정보 (e_row-index로 gt_alv의 몇 번째 줄인지 확인)
+                e_column. " 클릭된 열 정보 (e_column-fieldname으로 어떤 컬럼인지 확인)
+ENDCLASS.
+
+*----------------------------------------------------------------------*
+* 2. 클래스 구현부 (IMPLEMENTATION) - 실제 동작할 코드 작성
+*----------------------------------------------------------------------*
+CLASS lcl_event_handler IMPLEMENTATION.
+  METHOD handle_double_click.
+    " 클래스 안에 긴 업무 로직을 직접 넣기보다, F01의 FORM 루틴으로 넘겨
+    " 기존 PERFORM 위임 구조와 유지보수 일관성을 맞춥니다.
+    PERFORM handle_alv_double_click USING e_row-index
+                                          e_column-fieldname.
+  ENDMETHOD.
+ENDCLASS.

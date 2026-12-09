@@ -1,0 +1,595 @@
+*&---------------------------------------------------------------------*
+*&  Include           ZSD_ORDER_FI_ALV_F01
+*&---------------------------------------------------------------------*
+*& 역할: 실제 업무 처리 루틴(FORM) 모음
+*&       - GET_DATA: SD 주문 + 마스터 + ZSD_ORDER 조인 조회 및 신호등 아이콘 지정
+*&       - SET_FCAT_LAYOUT / MAKE_FCAT: 레이아웃, 스크롤 고정, 필드 카탈로그 구성
+*&       - POST_FI: 모의 FI 전표(90xxxxxxxx) 채번, 상태('C') 저장 및 기존 적요 동기화
+*&       - GENERATE_AX_TEXT / BUILD_RULE_AX_TEXT / CALL_EXTERNAL_AI_API:
+*&         AI 적요 생성(실패/미설정 시 규칙 기반 Fallback) 및 50자 제한 저장
+*&       - DISPLAY_LIST / HANDLE_ALV_DOUBLE_CLICK / REFRESH_GRID:
+*&         ALV 최초 출력, 행 더블클릭 상세 팝업, 스크롤 유지 화면 갱신
+*&---------------------------------------------------------------------*
+
+* 회계 항목 적요(SGTXT) 기준 최대 글자 수 상수
+* (ZSD_ORDER-AX_TEXT 필드는 100자 길이로 두더라도 적요 표시·전송 기준은 50자로 제한)
+CONSTANTS gc_max_sgtxt_len TYPE i VALUE 50.
+
+*----------------------------------------------------------------------*
+* 1. 데이터 조회 루틴 (GET_DATA)
+*----------------------------------------------------------------------*
+FORM get_data.
+
+  " 이전 조회 결과가 남지 않도록 ALV 출력용 인터널 테이블 초기화
+  CLEAR gt_alv.
+
+  " 판매문서 헤더(VBAK)와 품목(VBAP)을 기준으로 고객명(KNA1), 자재내역(MAKT),
+  " ZSD_ORDER 연동/적요 이력을 조인하여 ALV 구조(ty_alv)에 맞게 조회
+  SELECT a~vbeln, a~kunnr,
+         b~posnr, b~matnr, b~kwmeng, b~vrkme, b~netwr, b~waerk,
+         c~name1,
+         d~maktx,
+         z~belnr, z~gjahr, z~status, z~budat, z~ernam, z~ax_text
+    INTO CORRESPONDING FIELDS OF TABLE @gt_alv
+    FROM vbak AS a
+    INNER JOIN vbap AS b
+      ON a~vbeln = b~vbeln
+    LEFT OUTER JOIN kna1 AS c
+      ON a~kunnr = c~kunnr
+    LEFT OUTER JOIN makt AS d
+      ON b~matnr = d~matnr
+     AND d~spras = @sy-langu " 현재 로그인 언어에 맞는 자재내역만 조인
+    LEFT OUTER JOIN zsd_order AS z
+      ON b~vbeln = z~vbeln
+     AND b~posnr = z~posnr
+   WHERE a~vbeln  IN @s_vbeln
+     AND a~kunnr  IN @s_kunnr
+     AND z~budat  IN @s_budat
+     AND z~status IN @s_status.
+
+  " 각 주문 품목 행의 진행상태(STATUS)에 따라 신호등 아이콘 할당
+  LOOP AT gt_alv INTO gs_alv.
+    CASE gs_alv-status.
+      WHEN 'S' OR 'C'.
+        gs_alv-icon = icon_green_light.  " 처리 완료(녹색 신호등)
+      WHEN 'E'.
+        gs_alv-icon = icon_red_light.    " 처리 오류(적색 신호등)
+      WHEN OTHERS.
+        gs_alv-icon = icon_yellow_light. " 미처리/대기(황색 신호등)
+    ENDCASE.
+
+    " 변경된 ICON 컬럼 값만 gt_alv 해당 행에 반영
+    MODIFY gt_alv FROM gs_alv TRANSPORTING icon.
+  ENDLOOP.
+
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* 2. 레이아웃·스크롤 고정·필드 카탈로그 설정 루틴
+*----------------------------------------------------------------------*
+FORM set_fcat_layout.
+
+  " 이전 설정값 초기화
+  CLEAR: gt_fcat, gs_layout, gs_stable.
+
+  " ALV 그리드 전체 외형 설정
+  gs_layout-zebra      = 'X'. " 홀/짝 행 배경색 교차 표시로 가독성 향상
+  gs_layout-cwidth_opt = 'A'. " 컬럼 너비를 데이터/제목 길이에 맞춰 자동 조정
+  gs_layout-sel_mode   = 'D'. " 행 단위 다중 선택 허용
+
+  " REFRESH_TABLE_DISPLAY 호출 시 현재 스크롤 위치를 그대로 유지하는 옵션
+  gs_stable-row = 'X'. " 세로 스크롤(행 위치) 고정
+  gs_stable-col = 'X'. " 가로 스크롤(열 위치) 고정
+
+  " 출력 컬럼 정의: (키여부, 필드명, 컬럼제목, 참조테이블, 참조필드)
+  PERFORM make_fcat USING:
+    ' ' 'ICON'    '상태'        ' '         ' ',
+    'X' 'VBELN'   '주문번호'    'VBAP'      'VBELN',
+    'X' 'POSNR'   '품목'        'VBAP'      'POSNR',
+    ' ' 'KUNNR'   '고객번호'    'VBAK'      'KUNNR',
+    ' ' 'NAME1'   '고객명'      'KNA1'      'NAME1',
+    ' ' 'MATNR'   '자재코드'    'VBAP'      'MATNR',
+    ' ' 'MAKTX'   '자재내역'    'MAKT'      'MAKTX',
+    ' ' 'KWMENG'  '주문수량'    'VBAP'      'KWMENG',
+    ' ' 'VRKME'   '단위'        'VBAP'      'VRKME',
+    ' ' 'NETWR'   '주문금액'    'VBAP'      'NETWR',
+    ' ' 'WAERK'   '통화'        'VBAP'      'WAERK',
+    ' ' 'BELNR'   'FI전표번호'  'ZSD_ORDER' 'BELNR',
+    ' ' 'GJAHR'   '회계연도'    'ZSD_ORDER' 'GJAHR',
+    ' ' 'STATUS'  '진행상태'    'ZSD_ORDER' 'STATUS',
+    ' ' 'BUDAT'   '전기일'      'ZSD_ORDER' 'BUDAT',
+    ' ' 'ERNAM'   '처리자'      'ZSD_ORDER' 'ERNAM',
+    ' ' 'AX_TEXT' 'AX적요/분류' ' '         ' '.
+
+ENDFORM.
+
+FORM make_fcat USING pv_key       TYPE c
+                     pv_fieldname TYPE lvc_fname
+                     pv_coltext   TYPE scrtext_m
+                     pv_ref_table TYPE lvc_tname
+                     pv_ref_field TYPE lvc_fname.
+
+  " 필드 카탈로그 한 줄(컬럼 정의) 초기화 및 기본 속성 채우기
+  CLEAR gs_fcat.
+  gs_fcat-key       = pv_key.       " 'X'면 ALV 고정 키 컬럼(좌측 고정 영역)
+  gs_fcat-fieldname = pv_fieldname. " ty_alv 내부 필드명과 대소문자 구분 없이 일치해야 함
+  gs_fcat-coltext   = pv_coltext.   " 화면에 보일 열 머리글 텍스트
+  gs_fcat-ref_table = pv_ref_table. " DDIC 참조 테이블명
+  gs_fcat-ref_field = pv_ref_field. " DDIC 참조 필드명(타입·변환루틴·F4 등 상속)
+
+  " 특수 컬럼별 표시 규칙 지정
+  CASE pv_fieldname.
+    WHEN 'ICON'.
+      gs_fcat-icon = 'X'.          " @5B@ 같은 아이콘 코드를 실제 신호등 그림으로 렌더링
+    WHEN 'KWMENG'.
+      gs_fcat-qfieldname = 'VRKME'. " 수량 필드의 단위 기준 필드로 VRKME 지정
+    WHEN 'NETWR'.
+      gs_fcat-cfieldname = 'WAERK'. " 금액 필드의 통화 기준 필드로 WAERK 지정(소수점/통화 포맷 적용)
+    WHEN 'AX_TEXT'.
+      gs_fcat-outputlen = 45.      " 적요 컬럼의 기본 화면 표시 너비 지정
+  ENDCASE.
+
+  " 완성된 컬럼 정의를 필드 카탈로그 테이블에 추가
+  APPEND gs_fcat TO gt_fcat.
+
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* 3. 모의 FI 전표 처리 루틴 (POST_FI)
+*----------------------------------------------------------------------*
+FORM post_fi.
+
+  DATA: lt_rows       TYPE lvc_t_row,
+        ls_row        TYPE lvc_s_row,
+        ls_zsd        TYPE zsd_order,
+        lt_zsd        TYPE TABLE OF zsd_order,
+        ls_alv_tmp    TYPE ty_alv,
+        lv_raw_ax     TYPE zsd_order-ax_text,
+        lv_clean_ax   TYPE string,
+        lv_last_num   TYPE n LENGTH 8,
+        lv_max_belnr  TYPE belnr_d,
+        lv_num_str    TYPE c LENGTH 8,
+        lv_cnt_ok     TYPE i,
+        lv_cnt_skip   TYPE i,
+        lv_ok_str     TYPE c LENGTH 10,
+        lv_skip_str   TYPE c LENGTH 10,
+        lv_msg        TYPE string.
+
+  " [1단계] 사용자가 화면에서 직접 편집한 셀 값이 있으면 인터널 테이블로 동기화
+  gcl_grid->check_changed_data( ).
+
+  " [2단계] 현재 ALV에서 사용자가 선택한 행 번호 목록 조회
+  gcl_grid->get_selected_rows( IMPORTING et_index_rows = lt_rows ).
+
+  " 선택된 행이 없으면 경고성 상태 메시지 출력 후 루틴 종료
+  IF lt_rows IS INITIAL.
+    MESSAGE '전표를 생성할 주문 행을 먼저 선택하세요.' TYPE 'S' DISPLAY LIKE 'W'.
+    RETURN.
+  ENDIF.
+
+  " [3단계] 기존 모의 전표('90' 접두사) 중 가장 큰 번호를 찾아 다음 일련번호 기준 확보
+  " (실무에서는 동시성·번호범위 관리를 위해 SNRO 채번 객체 사용 권장)
+  SELECT SINGLE MAX( belnr )
+    INTO @lv_max_belnr
+    FROM zsd_order
+   WHERE belnr LIKE '90%'.
+
+  IF lv_max_belnr IS INITIAL.
+    lv_last_num = '00000000'.
+  ELSE.
+    " '90' 다음 8자리 숫자 부분만 잘라내어 다음 번호 계산에 사용
+    lv_last_num = lv_max_belnr+2(8).
+  ENDIF.
+
+  " [4단계] 선택된 행을 순회하며 신규 전표 생성 대상 처리
+  LOOP AT lt_rows INTO ls_row.
+    READ TABLE gt_alv INTO gs_alv INDEX ls_row-index.
+    IF sy-subrc <> 0.
+      CONTINUE.
+    ENDIF.
+
+    " 이미 FI 전표번호가 있거나 완료('C') 상태인 행은 중복 처리 방지를 위해 건너뜀
+    IF gs_alv-belnr IS NOT INITIAL OR gs_alv-status = 'C'.
+      lv_cnt_skip = lv_cnt_skip + 1.
+      CONTINUE.
+    ENDIF.
+
+    " 새 전표 일련번호 1 증가
+    lv_last_num = lv_last_num + 1.
+    lv_num_str  = lv_last_num.
+
+    " ZSD_ORDER에 기존 행(예: AX_TEXT만 미리 저장된 행)이 있는지 조회해 기존 값 보존
+    CLEAR ls_zsd.
+    SELECT SINGLE *
+      INTO @ls_zsd
+      FROM zsd_order
+     WHERE vbeln = @gs_alv-vbeln
+       AND posnr = @gs_alv-posnr.
+
+    " 전표 생성 결과 및 처리 이력 필드 세팅
+    ls_zsd-mandt  = sy-mandt.
+    ls_zsd-vbeln  = gs_alv-vbeln.
+    ls_zsd-posnr  = gs_alv-posnr.
+    CONCATENATE '90' lv_num_str INTO ls_zsd-belnr. " 예: 9000000001
+    ls_zsd-gjahr  = sy-datum(4).                   " 회계연도(YYYY)
+    ls_zsd-status = 'C'.                           " 처리 완료 상태('C')
+    ls_zsd-budat  = sy-datum.                      " 전기일(현재 일자)
+    ls_zsd-ernam  = sy-uname.                      " 처리자(현재 사용자)
+
+    " 기존 AX_TEXT가 있다면 'FI미전기' 등 이전 상태 표기가 남지 않도록
+    " 확정된 전표/상태 기준으로 규칙 적요를 재생성하고 50자 제한 적용
+    IF ls_zsd-ax_text IS NOT INITIAL.
+      CLEAR: ls_alv_tmp, lv_raw_ax, lv_clean_ax.
+      ls_alv_tmp        = gs_alv.
+      ls_alv_tmp-belnr  = ls_zsd-belnr.
+      ls_alv_tmp-gjahr  = ls_zsd-gjahr.
+      ls_alv_tmp-status = ls_zsd-status.
+      ls_alv_tmp-budat  = ls_zsd-budat.
+      ls_alv_tmp-ernam  = ls_zsd-ernam.
+
+      PERFORM build_rule_ax_text USING    ls_alv_tmp
+                                 CHANGING lv_raw_ax.
+
+      lv_clean_ax = lv_raw_ax.
+      CONDENSE lv_clean_ax.
+      IF strlen( lv_clean_ax ) > gc_max_sgtxt_len.
+        ls_zsd-ax_text = lv_clean_ax+0(gc_max_sgtxt_len).
+      ELSE.
+        ls_zsd-ax_text = lv_clean_ax.
+      ENDIF.
+    ENDIF.
+
+    " 일괄 저장용 테이블에 적재 및 성공 건수 카운트
+    APPEND ls_zsd TO lt_zsd.
+    lv_cnt_ok = lv_cnt_ok + 1.
+  ENDLOOP.
+
+  " [5단계] 대상 건이 있으면 ZSD_ORDER에 일괄 저장(MODIFY) 후 커밋
+  IF lt_zsd IS NOT INITIAL.
+    MODIFY zsd_order FROM TABLE @lt_zsd.
+    IF sy-subrc = 0.
+      COMMIT WORK AND WAIT.
+      " (참고: I01의 USER_COMMAND_0100에서 get_data 후 refresh_grid가 이어지므로
+      "  중복 호출 여부는 호출 흐름에 맞춰 관리하면 더 깔끔합니다.)
+      PERFORM refresh_grid.
+
+      lv_ok_str   = lv_cnt_ok.
+      lv_skip_str = lv_cnt_skip.
+      CONDENSE: lv_ok_str, lv_skip_str.
+      CONCATENATE lv_ok_str '건 전표 생성 완료 (기처리' lv_skip_str '건 제외)'
+        INTO lv_msg SEPARATED BY space.
+      MESSAGE lv_msg TYPE 'S'.
+    ELSE.
+      ROLLBACK WORK.
+      MESSAGE 'ZSD_ORDER 저장 중 오류가 발생했습니다.' TYPE 'E'.
+    ENDIF.
+  ELSE.
+    MESSAGE '신규 처리할 대상 건이 없습니다.' TYPE 'S' DISPLAY LIKE 'W'.
+  ENDIF.
+
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* 4. AX 적요 생성 루틴 (AI 호출 -> 규칙 Fallback -> 50자 제한 -> DB 저장)
+*----------------------------------------------------------------------*
+FORM generate_ax_text.
+
+  DATA lt_rows     TYPE lvc_t_row.
+  DATA ls_zsd      TYPE zsd_order.
+  DATA lv_clean    TYPE string.
+  DATA lv_ax_text  TYPE zsd_order-ax_text.
+  DATA lv_subrc    TYPE sy-subrc.
+  DATA lv_cnt_ai   TYPE i.
+  DATA lv_cnt_fb   TYPE i.
+
+  " 화면 변경 값 반영 및 선택 행 목록 가져오기
+  gcl_grid->check_changed_data( ).
+  gcl_grid->get_selected_rows( IMPORTING et_index_rows = lt_rows ).
+
+  IF lt_rows IS INITIAL.
+    MESSAGE 'AX 적요를 생성할 주문 행을 먼저 선택하세요.' TYPE 'S' DISPLAY LIKE 'W'.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_rows INTO DATA(ls_row).
+    READ TABLE gt_alv INTO gs_alv INDEX ls_row-index.
+    IF sy-subrc <> 0.
+      CONTINUE.
+    ENDIF.
+
+    " 이미 AX 적요가 입력된 행은 기존 값을 덮어쓰지 않고 보호
+    IF gs_alv-ax_text IS NOT INITIAL.
+      CONTINUE.
+    ENDIF.
+
+    CLEAR: lv_clean, lv_ax_text, lv_subrc.
+
+    " [1단계] 외부 AI API 호출로 적요 생성 시도
+    PERFORM call_external_ai_api USING    gs_alv
+                                 CHANGING lv_ax_text
+                                          lv_subrc.
+
+    " [2단계] API 미설정/통신 오류/빈 응답 시 규칙 기반 적요 생성기로 대체(Fallback)
+    IF lv_subrc <> 0 OR lv_ax_text IS INITIAL.
+      PERFORM build_rule_ax_text USING    gs_alv
+                                 CHANGING lv_ax_text.
+      lv_cnt_fb = lv_cnt_fb + 1.
+    ELSE.
+      lv_cnt_ai = lv_cnt_ai + 1.
+    ENDIF.
+
+    " [3단계] 연속 공백 제거(CONDENSE) 후 SGTXT 기준 최대 50자까지만 자르기
+    lv_clean = lv_ax_text.
+    CONDENSE lv_clean.
+
+    IF strlen( lv_clean ) > gc_max_sgtxt_len.
+      lv_ax_text = lv_clean+0(gc_max_sgtxt_len).
+    ELSE.
+      lv_ax_text = lv_clean.
+    ENDIF.
+
+    " [4단계] 현재 화면용 인터널 테이블(gt_alv)에 생성된 적요 반영
+    gs_alv-ax_text = lv_ax_text.
+    MODIFY gt_alv FROM gs_alv INDEX ls_row-index TRANSPORTING ax_text.
+
+    " [5단계] ZSD_ORDER 테이블에 적요 저장 (기존 레코드가 있으면 UPDATE, 없으면 INSERT)
+    UPDATE zsd_order
+       SET ax_text = @lv_ax_text
+     WHERE vbeln   = @gs_alv-vbeln
+       AND posnr   = @gs_alv-posnr.
+
+    IF sy-subrc <> 0.
+      CLEAR ls_zsd.
+      ls_zsd-mandt   = sy-mandt.
+      ls_zsd-vbeln   = gs_alv-vbeln.
+      ls_zsd-posnr   = gs_alv-posnr.
+      ls_zsd-ax_text = lv_ax_text.
+      INSERT zsd_order FROM @ls_zsd.
+    ENDIF.
+  ENDLOOP.
+
+  " DB 변경사항 확정 및 ALV 그리드 갱신
+  COMMIT WORK AND WAIT.
+  PERFORM refresh_grid.
+  MESSAGE |AX 적요 생성 완료 (AI:{ lv_cnt_ai }건, 규칙:{ lv_cnt_fb }건)| TYPE 'S'.
+
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* 5. 규칙 기반 표준 회계 적요 생성 루틴 (BUILD_RULE_AX_TEXT)
+*----------------------------------------------------------------------*
+FORM build_rule_ax_text USING    ps_alv     TYPE ty_alv
+                        CHANGING pv_ax_text TYPE zsd_order-ax_text.
+
+  DATA: lv_grade  TYPE string,
+        lv_fi_tag TYPE string,
+        lv_cust   TYPE string,
+        lv_mat    TYPE string,
+        lv_full   TYPE string.
+
+  " 금액 또는 수량 기준이 일정 이상이면 [주요], 아니면 [일반] 등급 태그 부여
+  IF ps_alv-netwr >= 10000 OR ps_alv-kwmeng >= 100.
+    lv_grade = '[주요]'.
+  ELSE.
+    lv_grade = '[일반]'.
+  ENDIF.
+
+  " 전표번호 유무에 따라 FI완료 / FI미전기 태그 구분
+  IF ps_alv-belnr IS NOT INITIAL.
+    lv_fi_tag = 'FI완료'.
+  ELSE.
+    lv_fi_tag = 'FI미전기'.
+  ENDIF.
+
+  " 고객명 공백 정리 및 최대 10자 절삭(문자열 중간 끊김 최소화 목적)
+  lv_cust = ps_alv-name1.
+  CONDENSE lv_cust.
+  IF strlen( lv_cust ) > 10.
+    lv_cust = lv_cust+0(10).
+  ENDIF.
+
+  " 자재내역 공백 정리 및 최대 14자 절삭
+  lv_mat = ps_alv-maktx.
+  CONDENSE lv_mat.
+  IF strlen( lv_mat ) > 14.
+    lv_mat = lv_mat+0(14).
+  ENDIF.
+
+  " 예: '[주요] 고객명/자재내역-FI완료' 형태로 조합
+  CONCATENATE lv_grade lv_cust '/' lv_mat '-' lv_fi_tag
+    INTO lv_full SEPARATED BY space.
+
+  pv_ax_text = lv_full.
+
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* 6. 외부 REST AI API 호출 루틴 (CALL_EXTERNAL_AI_API)
+*----------------------------------------------------------------------*
+FORM call_external_ai_api USING    ps_alv     TYPE ty_alv
+                           CHANGING pv_ax_text TYPE zsd_order-ax_text
+                                    pv_subrc   TYPE sy-subrc.
+
+  DATA: lo_client   TYPE REF TO if_http_client,
+        lv_url      TYPE string,
+        lv_api_key  TYPE string,
+        lv_auth     TYPE string,
+        lv_payload  TYPE string,
+        lv_res_json TYPE string,
+        lv_len      TYPE i.
+
+  CLEAR: pv_ax_text, pv_subrc.
+
+  " 외부 LLM 엔드포인트 URL 및 API 키
+  " (운영/보안 관점에서는 SM59 RFC Destination 및 커스텀 설정 테이블 관리 권장)
+  lv_url     = 'https://api.example.com/v1/responses'.
+  lv_api_key = 'YOUR_API_KEY'.
+
+  " 실제 키가 없으면 외부 호출을 건너뛰고 pv_subrc = 8로 Fallback 유도
+  IF lv_api_key = 'YOUR_API_KEY' OR lv_api_key IS INITIAL.
+    pv_subrc = 8.
+    RETURN.
+  ENDIF.
+
+  " HTTP 클라이언트 인스턴스 생성
+  CALL METHOD cl_http_client=>create_by_url
+    EXPORTING
+      url                = lv_url
+    IMPORTING
+      client             = lo_client
+    EXCEPTIONS
+      argument_not_found = 1
+      plugin_not_active  = 2
+      internal_error     = 3
+      OTHERS             = 4.
+
+  IF sy-subrc <> 0.
+    pv_subrc = sy-subrc.
+    RETURN.
+  ENDIF.
+
+  " HTTP 요청 메서드(POST), Content-Type, Bearer 인증 헤더 설정
+  lo_client->request->set_method( 'POST' ).
+  lo_client->request->set_header_field( name  = 'Content-Type'
+                                        value = 'application/json; charset=utf-8' ).
+
+  CONCATENATE 'Bearer' lv_api_key INTO lv_auth SEPARATED BY space.
+  lo_client->request->set_header_field( name  = 'Authorization'
+                                        value = lv_auth ).
+
+  " 주문·전표 요약 적요 생성을 요청하는 JSON 페이로드 구성
+  CONCATENATE '{"input":"다음 SD 주문과 FI 상태를 바탕으로 40자 이내 한국어 회계 적요를 한 줄로 작성하세요. '
+              '고객:' ps_alv-name1 ', 자재:' ps_alv-maktx ', 전표:' ps_alv-belnr ', 상태:' ps_alv-status '"}'
+    INTO lv_payload.
+
+  lv_len = strlen( lv_payload ).
+  lo_client->request->set_cdata( data   = lv_payload
+                                 offset = 0
+                                 length = lv_len ).
+
+  " 요청 전송
+  CALL METHOD lo_client->send
+    EXCEPTIONS
+      http_communication_failure = 1
+      http_invalid_timeout       = 2
+      http_processing_failed     = 3
+      OTHERS                     = 4.
+
+  IF sy-subrc <> 0.
+    pv_subrc = sy-subrc.
+    lo_client->close( ).
+    RETURN.
+  ENDIF.
+
+  " 응답 수신
+  CALL METHOD lo_client->receive
+    EXCEPTIONS
+      http_communication_failure = 1
+      http_invalid_state         = 2
+      http_processing_failed     = 3
+      OTHERS                     = 4.
+
+  IF sy-subrc <> 0.
+    pv_subrc = sy-subrc.
+    lo_client->close( ).
+    RETURN.
+  ENDIF.
+
+  " 응답 본문(JSON) 추출 후 HTTP 커넥션 종료
+  lv_res_json = lo_client->response->get_cdata( ).
+  lo_client->close( ).
+
+  IF lv_res_json IS INITIAL.
+    pv_subrc = 9.
+    RETURN.
+  ENDIF.
+
+  " JSON 응답 문자열에서 "text" 필드 값 추출 (실패 시 전체 응답 문자열 임시 할당)
+  FIND REGEX '"text"\s*:\s*"([^"]+)"' IN lv_res_json SUBMATCHES pv_ax_text.
+  IF sy-subrc <> 0 OR pv_ax_text IS INITIAL.
+    pv_ax_text = lv_res_json.
+  ENDIF.
+
+  pv_subrc = 0.
+
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* 7. ALV 출력, 더블클릭 상세 조회 및 화면 갱신 루틴
+*----------------------------------------------------------------------*
+FORM display_list.
+
+  " 0100 스크린 좌측에 도킹 컨테이너 생성 (너비/크기 extension = 5000)
+  CREATE OBJECT gcl_container
+    EXPORTING
+      side      = gcl_container->dock_at_left
+      extension = 5000.
+
+  " 컨테이너 안에 표시할 ALV 그리드 컨트롤 생성
+  CREATE OBJECT gcl_grid
+    EXPORTING
+      i_parent = gcl_container.
+
+  " 이벤트 핸들러 객체 생성 후 DOUBLE_CLICK 이벤트 구독 등록
+  IF gcl_event_handler IS INITIAL.
+    CREATE OBJECT gcl_event_handler.
+  ENDIF.
+  SET HANDLER gcl_event_handler->handle_double_click FOR gcl_grid.
+
+  " 레이아웃 Variant 저장 시 기준이 되는 현재 프로그램 ID 지정
+  gs_variant-report = sy-repid.
+
+  " 필드 카탈로그, 레이아웃, 인터널 테이블(gt_alv)을 바인딩해 ALV 최초 출력
+  CALL METHOD gcl_grid->set_table_for_first_display
+    EXPORTING
+      is_layout       = gs_layout
+      is_variant      = gs_variant
+      i_save          = 'A' " 사용자/표준 레이아웃 저장 허용
+      i_default       = 'X' " 기본 레이아웃 적용 허용
+    CHANGING
+      it_fieldcatalog = gt_fcat
+      it_outtab       = gt_alv.
+
+ENDFORM.
+
+FORM handle_alv_double_click USING pv_row       TYPE lvc_s_row-index
+                                   pv_fieldname TYPE lvc_s_col-fieldname.
+
+  DATA: lv_qty_str TYPE c LENGTH 15,
+        lv_amt_str TYPE c LENGTH 20,
+        lv_msg     TYPE string.
+
+  " 더블클릭된 행 번호(pv_row)로 gt_alv에서 해당 데이터 행 읽기
+  READ TABLE gt_alv INTO gs_alv INDEX pv_row.
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  " 수량·금액을 문자열로 변환하고 앞뒤/연속 공백 정리
+  lv_qty_str = gs_alv-kwmeng.
+  lv_amt_str = gs_alv-netwr.
+  CONDENSE: lv_qty_str, lv_amt_str.
+
+  " 주문·고객·자재·수량·금액·전표·적요 요약 정보를 정보 팝업(TYPE 'I')으로 표시
+  CONCATENATE '주문' gs_alv-vbeln '/' gs_alv-posnr
+              '| 고객:' gs_alv-kunnr gs_alv-name1
+              '| 자재:' gs_alv-matnr gs_alv-maktx
+              '| 수량:' lv_qty_str gs_alv-vrkme
+              '| 금액:' lv_amt_str gs_alv-waerk
+              '| 전표:' gs_alv-belnr '(' gs_alv-status ')'
+              '| 적요:' gs_alv-ax_text
+         INTO lv_msg SEPARATED BY space.
+
+  MESSAGE lv_msg TYPE 'I'.
+
+ENDFORM.
+
+FORM refresh_grid.
+
+  " gt_alv 변경 후 ALV 화면 갱신 (gs_stable로 스크롤 위치 유지)
+  CALL METHOD gcl_grid->refresh_table_display
+    EXPORTING
+      is_stable      = gs_stable
+      i_soft_refresh = space.
+
+ENDFORM.

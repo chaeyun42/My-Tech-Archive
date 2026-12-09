@@ -1,0 +1,66 @@
+*&---------------------------------------------------------------------*
+*&  Include           ZSD_ORDER_FI_ALV_I01
+*&---------------------------------------------------------------------*
+*& 역할: 0100 스크린 사용자 입력 후(PAI) 실행 모듈 모음
+*&       - EXIT_0100: ALV/컨테이너 객체 정리 및 스크린 종료
+*&       - USER_COMMAND_0100: 툴바/기능 버튼 명령(gv_okcode) 분기 처리
+*&---------------------------------------------------------------------*
+
+*----------------------------------------------------------------------*
+* 1. 스크린 종료 및 리소스 정리 모듈 (EXIT-COMMAND 등 종료 흐름용)
+*----------------------------------------------------------------------*
+MODULE exit_0100 INPUT.
+
+  " [1단계] 프론트엔드/컨트롤 레벨의 ALV 그리드 및 도킹 컨테이너 객체 해제
+  " (화면이 닫힐 때 GUI 컨트롤 리소스를 깔끔하게 반환하도록 보조)
+  IF gcl_grid IS BOUND.
+    CALL METHOD gcl_grid->free.
+  ENDIF.
+  IF gcl_container IS BOUND.
+    CALL METHOD gcl_container->free.
+  ENDIF.
+
+  " [2단계] 객체 참조 변수 초기화 (객체 인스턴스와의 참조 연결을 끊음)
+  FREE: gcl_grid,
+        gcl_container.
+
+  " [3단계] 현재 0100 스크린을 닫고 호출 지점(이전 조회 조건 화면)으로 복귀
+  LEAVE TO SCREEN 0.
+
+ENDMODULE.
+
+*----------------------------------------------------------------------*
+* 2. 사용자 명령 처리 모듈 (PF-STATUS 버튼 클릭, 엔터 등 처리)
+*----------------------------------------------------------------------*
+MODULE user_command_0100 INPUT.
+
+  " 전역 명령 코드(gv_okcode)를 지역 변수로 복사해 안전하게 분기 처리
+  DATA lv_ucomm TYPE sy-ucomm.
+
+  " [1단계] 명령 코드를 지역 변수로 옮긴 뒤 전역 변수(gv_okcode)를 즉시 초기화
+  " (후속 PBO/PAI 사이클에서 같은 명령이 의도치 않게 재실행되는 것을 방지)
+  lv_ucomm = gv_okcode.
+  CLEAR gv_okcode.
+
+  " [2단계] 사용자 명령 코드(lv_ucomm)에 따라 F01 업무 로직으로 위임
+  CASE lv_ucomm.
+
+    WHEN 'POST_FI'.
+      " 선택 행 기준 FI 전표 생성/반영 -> ZSD_ORDER 포함 최신 데이터 재조회 -> ALV 갱신
+      PERFORM post_fi.
+      PERFORM get_data.
+      PERFORM refresh_grid.
+
+    WHEN 'CALL_AX'.
+      " 선택 행 기준 AX 적요(SGTXT 50자 규칙/AI 생성) 생성 및 저장 -> ALV 화면 갱신
+      PERFORM generate_ax_text.
+      PERFORM refresh_grid.
+
+    WHEN 'REFRESH'.
+      " 별도 작업 없이 DB(표준 SD + ZSD_ORDER) 기준 최신 데이터 재조회 후 ALV 갱신
+      PERFORM get_data.
+      PERFORM refresh_grid.
+
+  ENDCASE.
+
+ENDMODULE.

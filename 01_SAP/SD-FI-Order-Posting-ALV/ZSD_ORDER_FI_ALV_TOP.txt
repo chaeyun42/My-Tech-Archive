@@ -1,0 +1,62 @@
+*&---------------------------------------------------------------------*
+*& Include ZSD_ORDER_FI_ALV_TOP
+*&---------------------------------------------------------------------*
+*& 역할: 프로그램 전역에서 함께 쓰는 테이블, 클래스 전방 선언,
+*&       ALV 출력 구조(ty_alv), 화면/ALV 제어 변수 선언
+*&---------------------------------------------------------------------*
+
+*----------------------------------------------------------------------*
+* 1. 데이터베이스 테이블 선언 (조회 화면 SELECT-OPTIONS / 테이블 참조용)
+*----------------------------------------------------------------------*
+TABLES: zsd_order,  " 커스텀(CBO) 주문-회계 연동 관리 테이블
+        vbak,       " SD 판매문서 헤더 테이블
+        vbap.       " SD 판매문서 품목 테이블
+
+*----------------------------------------------------------------------*
+* 2. 로컬 클래스 전방 선언 (DEFERRED)
+*----------------------------------------------------------------------*
+" 아래 DATA 선언에서 lcl_event_handler 타입 참조 변수를 먼저 만들기 위해,
+" 실제 클래스 정의(C01)가 나오기 전에 이름만 컴파일러에 미리 알립니다.
+CLASS lcl_event_handler DEFINITION DEFERRED.
+
+*----------------------------------------------------------------------*
+* 3. ALV 출력용 통합 구조체 타입 (표준 SD + ZSD_ORDER + AX 적요)
+*----------------------------------------------------------------------*
+TYPES: BEGIN OF ty_alv,
+         icon    TYPE icon_d,            " 상태 신호등 아이콘 (처리 완료/오류/미처리 시각화)
+         vbeln   TYPE vbap-vbeln,        " 판매문서번호 (주문번호)
+         posnr   TYPE vbap-posnr,        " 판매문서 품목번호
+         kunnr   TYPE vbak-kunnr,        " 고객번호
+         name1   TYPE kna1-name1,        " 고객명
+         matnr   TYPE vbap-matnr,        " 자재코드
+         maktx   TYPE makt-maktx,        " 자재내역
+         kwmeng  TYPE vbap-kwmeng,       " 주문수량
+         vrkme   TYPE vbap-vrkme,        " 판매단위
+         netwr   TYPE vbap-netwr,        " 주문금액
+         waerk   TYPE vbap-waerk,        " 통화 키 (예: KRW, USD)
+         belnr   TYPE zsd_order-belnr,   " 회계 전표번호 (모의 생성 또는 전기 결과)
+         gjahr   TYPE zsd_order-gjahr,   " 회계연도
+         status  TYPE zsd_order-status,  " 처리 상태 (C: 완료, E: 오류, 공백: 미처리)
+         budat   TYPE zsd_order-budat,   " 회계 전기일
+         ernam   TYPE zsd_order-ernam,   " 처리자 사용자 ID
+         ax_text TYPE zsd_order-ax_text, " 규칙/AI(AX) 생성 회계 적요 (SGTXT 기준 길이 유의)
+       END OF ty_alv.
+
+*----------------------------------------------------------------------*
+* 4. 전역 데이터 및 화면 명령 코드
+*----------------------------------------------------------------------*
+DATA: gt_alv    TYPE TABLE OF ty_alv, " ALV 화면에 뿌릴 전체 데이터 내부 테이블
+      gs_alv    TYPE ty_alv,          " 행 단위 작업용 워크 에어리어(구조체 변수)
+      gv_okcode TYPE sy-ucomm.        " 스크린 버튼 클릭/엔터 등 사용자 명령 코드(OK_CODE)
+
+*----------------------------------------------------------------------*
+* 5. ALV Grid 컨테이너·그리드 객체 및 레이아웃 제어 변수
+*----------------------------------------------------------------------*
+DATA: gcl_container     TYPE REF TO cl_gui_docking_container, " 화면에 붙는 도킹 컨테이너 객체 참조
+      gcl_grid          TYPE REF TO cl_gui_alv_grid,          " 실제 표(ALV Grid)를 제어하는 객체 참조
+      gcl_event_handler TYPE REF TO lcl_event_handler,        " 더블클릭·툴바 등 ALV 이벤트 수신 객체 참조
+      gs_fcat           TYPE lvc_s_fcat,                      " 필드 카탈로그 한 줄(열 제목, 숨김, 편집 여부 등)
+      gt_fcat           TYPE lvc_t_fcat,                      " ALV 전체 열 속성을 담는 필드 카탈로그 테이블
+      gs_layout         TYPE lvc_s_layo,                      " ALV 전체 외형 설정 (줄무늬, 선택 모드, 최적화 등)
+      gs_variant        TYPE disvariant,                      " 사용자별 ALV 레이아웃 저장/불러오기 키
+      gs_stable         TYPE lvc_s_stbl.                      " REFRESH_TABLE_DISPLAY 시 행/열 스크롤 유지 설정
