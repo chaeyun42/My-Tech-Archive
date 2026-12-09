@@ -9,7 +9,7 @@
 ## 📂 폴더 구조 및 주요 코드
 
 ### 1. 📦 [`SAP`](./01_SAP)
-- [`SD-FI-Order-Posting-ALV`](./SAP/SD-FI-Order-Posting-ALV) : SD 주문 조회 및 모의 FI 전표 채번·상태 관리와 50자 제한 회계 적요 연동 ALV 리포트
+- [`SD-FI-Order-Posting-ALV`](./01_SAP/SD-FI-Order-Posting-ALV) : SD 주문 조회 및 모의 FI 전표 채번·상태 관리와 50자 제한 회계 적요 연동 ALV 리포트
 
 
 ### 2. 🐍 [`Python-Data`](./02_Python-Data)
