@@ -1,25 +1,47 @@
-# SD/MM 주문 및 FI 회계 전표 연동 관리 ALV 리포트 (`ZSD_ORDER_FI_ALV`)
+# ZSD_ORDER_FI_ALV
 
-SD 영업 주문(`VBAK`/`VBAP`)과 고객·자재 마스터(`KNA1`/`MAKT`)를 조회해 ALV 그리드로 출력하고, 선택한 주문의 모의 FI 전표 채번·상태 관리와 50자 제한(`BSEG-SGTXT` 기준) 회계 적요(`AX_TEXT`) 생성·동기화를 `ZSD_ORDER` 테이블에 관리하는 리포트입니다.
+SD 주문 조회 결과를 바탕으로 모의 FI 전표 채번·상태 저장과 사전 검증 통제를 수행하는 SAP ABAP 모듈화 ALV 리포트입니다.
 
----
+## 1. 한 줄 요약 및 시작 이유
+- **한 줄 요약:** 표준 영업 주문 데이터(`VBAK`, `VBAP`, `KNA1`, `MAKT`)와 커스텀 테이블(`ZSD_ORDER`)을 Open SQL 조인으로 연계해 회계 처리 상태를 조회하고, `CHECK_FI_PRECONDITIONS` 사전 검증 후 모의 FI 전표(`90...`) 채번 및 상태(`'C'`, `'E'`)를 저장·갱신하는 모듈화 ALV 리포트
+- **시작 이유:** ABAP 모듈화 구조(선택 화면, `0100` 스크린 PBO/PAI, Include 분리, ALV 이벤트·갱신)와 SD–FI 연계 흐름, 전기 전 데이터 무결성 통제를 검증하기 위해 구현
+- **구현 범위 및 한계:** 학습/모의 구현으로 실제 FI 기표(`BAPI` 등), 표준 기간 통제(`T001B`), MM 재고 가용성·PP 생산 오더 로직은 미포함
 
-### 주요 기능
-* **주문 및 마스터 통합 조회 (`GET_DATA`):** SD 주문 및 연동 이력을 조회하고, 진행 상태(`C`/`S`, `E`, 그 외)에 따라 신호등 아이콘을 표시합니다.
-* **모의 FI 전표 처리 (`POST_FI`):** 미처리 선택 행에 전표번호(`90xxxxxxxx`), 회계연도, 전기일, 처리자, 완료 상태(`C`)를 부여해 `ZSD_ORDER`에 저장하고 기존 적요의 상태를 동기화합니다.
-* **AX 적요 생성 및 Fallback (`CALL_AX` / `GENERATE_AX_TEXT`):** 외부 AI API 호출을 먼저 시도하고, 미설정 또는 통신 실패 시 규칙 기반(`BUILD_RULE_AX_TEXT`)으로 대체해 50자(`gc_max_sgtxt_len = 50`) 이내 표준 적요를 생성합니다.
-* **상세 팝업 및 그리드 제어 (`DOUBLE_CLICK`, `REFRESH`):** 행 더블클릭 시 상세 정보를 팝업으로 띄우고, `REFRESH` 시 스크롤 위치를 유지한 채 최신 DB 상태를 반영합니다.
+## 2. 프로그램 구조
+- `ZSD_ORDER_FI_ALV_main`: 메인 리포트 및 `START-OF-SELECTION` 실행 흐름
+- `TOP` / `S01` / `C01`: 전역 선언, 셀렉션 스크린(`s_vbeln`, `s_kunnr`, `s_budat`, `s_status`), `DOUBLE_CLICK` 이벤트 핸들러
+- `O01` / `I01`: 스크린 `0100` PBO/PAI 및 `USER_COMMAND_0100` 명령 분기(`POST_FI` → `get_data` → `refresh_grid` 일원화)
+- `F01`: 조회, 필드 카탈로그/레이아웃(`gs_stable` 스크롤 유지), `CHECK_FI_PRECONDITIONS`, 모의 전표 처리, ALV 출력·갱신
+- `SCREEN_0100`: ALV 컨테이너 및 사용자 커맨드 화면 정의(기존 `SCRREN 0100` 오탈자 정리 완료 기준)
 
----
+## 3. 통제 및 리팩토링 핵심
+- **중복 갱신 제거:** `POST_FI` 내부의 중복 `refresh_grid` 호출을 제거하고 `I01`의 `USER_COMMAND_0100`에서 조회-갱신 흐름을 단일화
+- **전기 전 사전 검증(`CHECK_FI_PRECONDITIONS`):** 채번(`90...`) 직전에 금액(`NETWR`), 통화(`WAERK`), 수량(`KWMENG`), 단위(`VRKME`), 전기일(`BUDAT` 당해 연도 기준 모의 기간 체크)을 검증
+- **오류 분리 및 결과 집계:** 검증 실패 건은 채번 없이 `ZSD_ORDER`에 상태 `'E'`로 기록하고, 완료 시 정상(`lv_cnt_ok`)·오류(`lv_cnt_err`)·기처리 제외(`lv_cnt_skip`) 건수를 상태바 메시지로 집계
 
-### 외부 AI 연동 설정 관리 방식 비교 (`ZSD_ORDER_FI_ALV`)
+## 4. 테스트 케이스 및 검증 결과
 
-* **방식 1: 커스텀 설정 테이블(`ZAX_CFG`) 방식**
-  * **개념:** `SE11`로 설정 테이블 `ZAX_CFG`를 생성하고, `SM30`·`SE16N` 등으로 URL·API 키·사용 여부(`ACTIVE_FLAG`)를 관리한 뒤 `CALL_EXTERNAL_AI_API`에서 `SELECT SINGLE`로 조회합니다.
-  * **장점:** 구조가 직관적이며 코드 수정 없이 설정값이나 활성/비활성 상태를 바꿀 수 있어 실습과 포트폴리오 시연에 유리합니다.
-  * **주의·보완점:** API 키를 평문으로 저장하면 조회 권한 보유자에게 노출될 수 있으므로 실무에서는 권한 통제나 암호화를 고려하고, 공개 GitHub 저장소에는 실제 키를 포함하지 않습니다.
+| 구분 | 입력 조건 (테스트 데이터) | 기대 결과 (DB / ALV / 메시지) | 검증 포인트 |
+| :--- | :--- | :--- | :--- |
+| **정상 (`'C'`)** | 미처리 주문, `NETWR > 0`, `WAERK`/`KWMENG`/`VRKME` 정상, 당해 연도 전기일 | `90...` 모의 전표 채번, `ZSD_ORDER` 상태 `'C'` 저장, ALV 신호등 녹색 표시 | 정상 채번 및 `COMMIT` 흐름 |
+| **오류 (`'E'`)** | 사전 검증 실패 건(금액/통화/수량/단위/기간 조건 미충족) | 채번(`90...`) 건너뜀, `ZSD_ORDER` 상태 `'E'` 저장, ALV 신호등 적색 표시 | `CHECK_FI_PRECONDITIONS` 차단 및 번호 오염 방지 |
+| **기처리 제외 (Skip)** | 이미 `BELNR`이 채번되었거나 상태가 `'C'`인 행 재선택 후 `POST_FI` 실행 | 기존 전표 번호·상태 유지, `lv_cnt_skip` 증가 및 저장 대상 제외 | 중복 채번 방지 로직 |
+| **혼합 실행** | 정상·오류·기처리 행 동시 선택 후 `POST_FI` 실행 | 상태바에 정상/오류/기처리 제외 건수 집계 출력, `I01`에서 `get_data`→`refresh_grid` 1회 갱신 | 일괄 처리 결과 집계 및 화면 갱신 단일화 |
 
-* **방식 2: `SM59` + `STRUST` 방식**
-  * **개념:** 외부 엔드포인트·포트·프록시·SSL 인증서(`STRUST`)를 `SM59` (`Type G`: 외부 HTTP 연결) 목적지(`Z_AX_LLM`)로 등록하고, ABAP에서는 `cl_http_client=>create_by_destination( destination = 'Z_AX_LLM' ... )`으로 호출합니다.
-  * **장점:** 네트워크·방화벽·SSL 인증서 관리를 SAP 표준 인프라 레벨에서 중앙 통제할 수 있어 기업 운영 환경에 적합합니다.
-  * **주의·보완점:** `SM59`·`STRUST` 구성 및 외부 통신 권한 설정이 필요해 개인 실습·단독 포트폴리오 환경에서는 설정 장벽이 있습니다.
+## 5. 실행 화면 캡처
+
+<img width="846" height="139" alt="result-alv" src="https://github.com/user-attachments/assets/c4419b57-ea68-4756-aa9d-ceb9aa0a0417" />
+
+- 초록(`'C'`, `90...` 채번), 빨강(`'E'`, 미채번), 노랑(미처리) 신호등 및 상태바 결과 확인
+
+<img width="569" height="197" alt="se16n-zsd-order" src="https://github.com/user-attachments/assets/44b5acf6-a60a-4201-a33d-939d847563eb" />
+
+- `4970` 품목 기준 상태 `'C'`/`'E'`, 채번 여부, 연도·전기일 기록 확인(`ERNAM` 마스킹 적용)
+
+<img width="390" height="206" alt="detail-popup" src="https://github.com/user-attachments/assets/7b8ca80f-e7eb-4cd0-8c24-a5e74c486612" />
+
+- 행 더블클릭 시 주문·고객·자재·수량·금액·전표 상태 요약 팝업 확인
+
+## 6. 향후 확장 메모
+- 오류 사유·변경 이력 추적용 로그 테이블(`ZFI_LOG`) 및 역분개 흐름 추가
+- `T001B` 기간 통제 연계 및 MM 재고·단위 예외 검증 세분화[cite: 1, 2, 7, 8, 12, 13, 15]
