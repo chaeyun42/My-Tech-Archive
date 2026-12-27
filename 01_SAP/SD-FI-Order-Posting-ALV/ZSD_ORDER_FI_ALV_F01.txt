@@ -27,6 +27,7 @@ FORM get_data.
   " ZSD_ORDER 연동/적요 이력을 조인하여 ALV 구조(ty_alv)에 맞게 조회
   SELECT a~vbeln, a~kunnr,
          b~posnr, b~matnr, b~kwmeng, b~vrkme, b~netwr, b~waerk,
+         b~werks, b~lgort,
          c~name1,
          d~maktx,
          z~belnr, z~gjahr, z~status, z~budat, z~ernam, z~ax_text
@@ -58,12 +59,18 @@ FORM get_data.
         gs_alv-icon = icon_yellow_light. " 미처리/대기(황색 신호등)
     ENDCASE.
 
-    " 변경된 ICON 컬럼 값만 gt_alv 해당 행에 반영
-    MODIFY gt_alv FROM gs_alv TRANSPORTING icon.
-  ENDLOOP.
+    " MM 가용성 표시 초기값 세팅 (플랜트/저장위치 유무 기준)
+    IF gs_alv-werks IS INITIAL OR gs_alv-lgort IS INITIAL.
+      gs_alv-mm_ok = 'N'. " 위치 미지정
+    ELSE.
+      gs_alv-mm_ok = 'Y'. " 기본 조회 가능(실제 재고는 POST_FI 시 검증)
+    ENDIF.
+
+    " 변경된 ICON, MM_OK 컬럼 값만 gt_alv 해당 행에 반영
+    MODIFY gt_alv FROM gs_alv TRANSPORTING icon mm_ok.
+ ENDLOOP.
 
 ENDFORM.
-
 *----------------------------------------------------------------------*
 * 2. 레이아웃·스크롤 고정·필드 카탈로그 설정 루틴
 *----------------------------------------------------------------------*
@@ -82,6 +89,7 @@ FORM set_fcat_layout.
   gs_stable-col = 'X'. " 가로 스크롤(열 위치) 고정
 
   " 출력 컬럼 정의: (키여부, 필드명, 컬럼제목, 참조테이블, 참조필드)
+ " 출력 컬럼 정의: (키여부, 필드명, 컬럼제목, 참조테이블, 참조필드)
   PERFORM make_fcat USING:
     ' ' 'ICON'    '상태'        ' '         ' ',
     'X' 'VBELN'   '주문번호'    'VBAP'      'VBELN',
@@ -90,6 +98,9 @@ FORM set_fcat_layout.
     ' ' 'NAME1'   '고객명'      'KNA1'      'NAME1',
     ' ' 'MATNR'   '자재코드'    'VBAP'      'MATNR',
     ' ' 'MAKTX'   '자재내역'    'MAKT'      'MAKTX',
+    ' ' 'WERKS'   '플랜트'      'VBAP'      'WERKS',
+    ' ' 'LGORT'   '저장위치'    'VBAP'      'LGORT',
+    ' ' 'MM_OK'   'MM가용성'    ' '         ' ',
     ' ' 'KWMENG'  '주문수량'    'VBAP'      'KWMENG',
     ' ' 'VRKME'   '단위'        'VBAP'      'VRKME',
     ' ' 'NETWR'   '주문금액'    'VBAP'      'NETWR',
@@ -102,41 +113,146 @@ FORM set_fcat_layout.
     ' ' 'AX_TEXT' 'AX적요/분류' ' '         ' '.
 
 ENDFORM.
-
+*&---------------------------------------------------------------------*
+*&      Form  MAKE_FCAT
+*&      역할: 필드 카탈로그 한 행을 만들고 수량/금액/아이콘/적요 속성 부여
+*&---------------------------------------------------------------------*
 FORM make_fcat USING pv_key       TYPE c
                      pv_fieldname TYPE lvc_fname
                      pv_coltext   TYPE scrtext_m
                      pv_ref_table TYPE lvc_tname
                      pv_ref_field TYPE lvc_fname.
 
-  " 필드 카탈로그 한 줄(컬럼 정의) 초기화 및 기본 속성 채우기
   CLEAR gs_fcat.
-  gs_fcat-key       = pv_key.       " 'X'면 ALV 고정 키 컬럼(좌측 고정 영역)
-  gs_fcat-fieldname = pv_fieldname. " ty_alv 내부 필드명과 대소문자 구분 없이 일치해야 함
-  gs_fcat-coltext   = pv_coltext.   " 화면에 보일 열 머리글 텍스트
-  gs_fcat-ref_table = pv_ref_table. " DDIC 참조 테이블명
-  gs_fcat-ref_field = pv_ref_field. " DDIC 참조 필드명(타입·변환루틴·F4 등 상속)
+  gs_fcat-key       = pv_key.
+  gs_fcat-fieldname = pv_fieldname.
+  gs_fcat-coltext   = pv_coltext.
+  gs_fcat-ref_table = pv_ref_table.
+  gs_fcat-ref_field = pv_ref_field.
 
-  " 특수 컬럼별 표시 규칙 지정
+  " 컬럼 특성에 따른 세부 표시 옵션 지정
   CASE pv_fieldname.
     WHEN 'ICON'.
       gs_fcat-icon = 'X'.          " @5B@ 같은 아이콘 코드를 실제 신호등 그림으로 렌더링
     WHEN 'KWMENG'.
-      gs_fcat-qfieldname = 'VRKME'. " 수량 필드의 단위 기준 필드로 VRKME 지정
+      gs_fcat-qfieldname = 'VRKME'. " 수량 컬럼에 단위(VRKME) 참조 연결
     WHEN 'NETWR'.
-      gs_fcat-cfieldname = 'WAERK'. " 금액 필드의 통화 기준 필드로 WAERK 지정(소수점/통화 포맷 적용)
+      gs_fcat-cfieldname = 'WAERK'. " 금액 컬럼에 통화(WAERK) 참조 연결
     WHEN 'AX_TEXT'.
       gs_fcat-outputlen = 45.      " 적요 컬럼의 기본 화면 표시 너비 지정
+    WHEN 'MM_OK'.
+      gs_fcat-outputlen = 10.      " MM가용성 헤더 잘림 방지
+    WHEN 'LGORT'.
+      gs_fcat-outputlen = 8.       " 저장위치 헤더 잘림 방지
   ENDCASE.
 
-  " 완성된 컬럼 정의를 필드 카탈로그 테이블에 추가
   APPEND gs_fcat TO gt_fcat.
 
 ENDFORM.
+*----------------------------------------------------------------------*
+* FI 전기 전 사전 검증 루틴 (CHECK_FI_PRECONDITIONS)
+*----------------------------------------------------------------------*
+FORM check_fi_preconditions USING    ps_alv     TYPE ty_alv
+                                     pv_budat   TYPE budat
+                            CHANGING pv_is_ok   TYPE abap_bool
+                                     pv_reason  TYPE string.
 
+  DATA: lv_period_open TYPE abap_bool.
+
+  pv_is_ok = abap_true.
+  CLEAR pv_reason.
+
+  " 1. 금액·통화 필수 검증
+  IF ps_alv-netwr <= 0 OR ps_alv-waerk IS INITIAL.
+    pv_is_ok = abap_false.
+    pv_reason = '금액(NETWR) 또는 통화(WAERK) 누락'.
+    RETURN.
+  ENDIF.
+
+  " 2. 수량·단위(MM 접점 최소 확인) 검증
+  IF ps_alv-kwmeng <= 0 OR ps_alv-vrkme IS INITIAL.
+    pv_is_ok = abap_false.
+    pv_reason = '수량(KWMENG) 또는 단위(VRKME) 누락'.
+    RETURN.
+  ENDIF.
+
+  " 3. 전기일(BUDAT) 및 회계연도/기간 체크 (학습용 최소 기준: 당해 연도 내 허용)
+  IF pv_budat IS INITIAL.
+    pv_is_ok = abap_false.
+    pv_reason = '전기일(BUDAT) 미지정'.
+    RETURN.
+  ENDIF.
+
+  PERFORM check_posting_period USING    pv_budat
+                               CHANGING lv_period_open.
+  IF lv_period_open = abap_false.
+    pv_is_ok = abap_false.
+    pv_reason = '전기 가능 기간 외(마감/미오픈)'.
+    RETURN.
+  ENDIF.
+
+ENDFORM.
+
+FORM check_posting_period USING    pv_budat TYPE budat
+                          CHANGING pv_open  TYPE abap_bool.
+
+  " 실무에서는 T001B/기간 테이블 조회로 대체; 현재는 당해 연도 기준 모의 체크
+  IF pv_budat(4) = sy-datum(4).
+    pv_open = abap_true.
+  ELSE.
+    pv_open = abap_false.
+  ENDIF.
+
+ENDFORM.
 *----------------------------------------------------------------------*
+* MM 재고 가용성 선검증 루틴 (CHECK_MM_AVAILABILITY)
+*----------------------------------------------------------------------*
+FORM check_mm_availability USING    ps_alv     TYPE ty_alv
+                           CHANGING pv_is_ok   TYPE abap_bool
+                                    pv_reason  TYPE string.
+
+  DATA: lv_labst TYPE mard-labst,
+        lv_mmsta TYPE marc-mmsta.
+
+  pv_is_ok = abap_true.
+  CLEAR pv_reason.
+
+  " 1. 플랜트/저장위치 확인
+  IF ps_alv-werks IS INITIAL OR ps_alv-lgort IS INITIAL.
+    pv_is_ok = abap_false.
+    pv_reason = 'MM 플랜트/저장위치 미지정'.
+    RETURN.
+  ENDIF.
+
+  " 2. 자재-플랜트 상태(MARC) 확인 (선택적 모의 통제)
+  SELECT SINGLE mmsta
+    INTO @lv_mmsta
+    FROM marc
+   WHERE matnr = @ps_alv-matnr
+     AND werks = @ps_alv-werks.
+
+  " 3. 저장위치 기준 가용재고(MARD-LABST) 조회
+  SELECT SINGLE labst
+    INTO @lv_labst
+    FROM mard
+   WHERE matnr = @ps_alv-matnr
+     AND werks = @ps_alv-werks
+     AND lgort = @ps_alv-lgort.
+
+  IF sy-subrc <> 0 OR lv_labst < ps_alv-kwmeng.
+    pv_is_ok = abap_false.
+    pv_reason = 'MM 가용재고 부족'.
+    RETURN.
+  ENDIF.
+
+ENDFORM.
+*&---------------------------------------------------------------------*
 * 3. 모의 FI 전표 처리 루틴 (POST_FI)
-*----------------------------------------------------------------------*
+*&      Form  POST_FI
+*&      역할: ALV에서 선택한 주문 행 기준으로 모의 FI 전표번호(90xxxxxxxx)
+*&            채번 및 회계연도/전기일/처리자/완료상태('C')를 ZSD_ORDER에 저장
+*&      참고: 데모용 순차 채번이며, 실제 운영에서는 SNRO 번호 범위 권장
+*&---------------------------------------------------------------------*
 FORM post_fi.
 
   DATA: lt_rows       TYPE lvc_t_row,
@@ -151,24 +267,27 @@ FORM post_fi.
         lv_num_str    TYPE c LENGTH 8,
         lv_cnt_ok     TYPE i,
         lv_cnt_skip   TYPE i,
+        lv_cnt_err    TYPE i,
         lv_ok_str     TYPE c LENGTH 10,
+        lv_err_str    TYPE c LENGTH 10,
         lv_skip_str   TYPE c LENGTH 10,
-        lv_msg        TYPE string.
+        lv_msg        TYPE string,
+        lv_ok_flag    TYPE abap_bool,
+        lv_reason     TYPE string.
 
-  " [1단계] 사용자가 화면에서 직접 편집한 셀 값이 있으면 인터널 테이블로 동기화
+  " 화면에서 사용자가 입력/수정한 값이 있다면 먼저 인터널 테이블에 반영
   gcl_grid->check_changed_data( ).
 
-  " [2단계] 현재 ALV에서 사용자가 선택한 행 번호 목록 조회
+  " 현재 ALV에서 선택된 행 목록 가져오기
   gcl_grid->get_selected_rows( IMPORTING et_index_rows = lt_rows ).
 
-  " 선택된 행이 없으면 경고성 상태 메시지 출력 후 루틴 종료
+  " 선택된 행이 없으면 안내 메시지 출력 후 종료
   IF lt_rows IS INITIAL.
     MESSAGE '전표를 생성할 주문 행을 먼저 선택하세요.' TYPE 'S' DISPLAY LIKE 'W'.
     RETURN.
   ENDIF.
 
-  " [3단계] 기존 모의 전표('90' 접두사) 중 가장 큰 번호를 찾아 다음 일련번호 기준 확보
-  " (실무에서는 동시성·번호범위 관리를 위해 SNRO 채번 객체 사용 권장)
+  " 기존에 채번된 '90%' 모의 전표번호 중 가장 큰 번호 조회
   SELECT SINGLE MAX( belnr )
     INTO @lv_max_belnr
     FROM zsd_order
@@ -177,20 +296,71 @@ FORM post_fi.
   IF lv_max_belnr IS INITIAL.
     lv_last_num = '00000000'.
   ELSE.
-    " '90' 다음 8자리 숫자 부분만 잘라내어 다음 번호 계산에 사용
+    " '90' 다음 8자리 숫자만 잘라내어 다음 번호 채번 기준으로 사용
     lv_last_num = lv_max_belnr+2(8).
   ENDIF.
 
-  " [4단계] 선택된 행을 순회하며 신규 전표 생성 대상 처리
+  " 선택된 행을 하나씩 순회하며 전표 생성 대상인지 판별
   LOOP AT lt_rows INTO ls_row.
     READ TABLE gt_alv INTO gs_alv INDEX ls_row-index.
     IF sy-subrc <> 0.
       CONTINUE.
     ENDIF.
 
-    " 이미 FI 전표번호가 있거나 완료('C') 상태인 행은 중복 처리 방지를 위해 건너뜀
+    " 이미 전표번호가 있거나 완료('C') 상태면 중복 생성을 막기 위해 건너뜀
     IF gs_alv-belnr IS NOT INITIAL OR gs_alv-status = 'C'.
       lv_cnt_skip = lv_cnt_skip + 1.
+      CONTINUE.
+    ENDIF.
+
+    " [MM 선검증] 가용재고·플랜트/저장위치 확인
+    PERFORM check_mm_availability USING    gs_alv
+                                  CHANGING lv_ok_flag
+                                           lv_reason.
+    IF lv_ok_flag = abap_false.
+      lv_cnt_err = lv_cnt_err + 1.
+
+      CLEAR ls_zsd.
+      SELECT SINGLE *
+        INTO @ls_zsd
+        FROM zsd_order
+       WHERE vbeln = @gs_alv-vbeln
+         AND posnr = @gs_alv-posnr.
+
+      ls_zsd-mandt  = sy-mandt.
+      ls_zsd-vbeln  = gs_alv-vbeln.
+      ls_zsd-posnr  = gs_alv-posnr.
+      ls_zsd-gjahr  = sy-datum(4).
+      ls_zsd-status = 'E'.
+      ls_zsd-budat  = sy-datum.
+      ls_zsd-ernam  = sy-uname.
+      APPEND ls_zsd TO lt_zsd.
+      CONTINUE.
+    ENDIF.
+
+    " [FI 사전검증] 금액·통화·수량·단위·전기일 확인
+    PERFORM check_fi_preconditions USING    gs_alv
+                                          sy-datum
+                                 CHANGING lv_ok_flag
+                                          lv_reason.
+    IF lv_ok_flag = abap_false.
+      lv_cnt_err = lv_cnt_err + 1.
+
+      CLEAR ls_zsd.
+      SELECT SINGLE *
+        INTO @ls_zsd
+        FROM zsd_order
+       WHERE vbeln = @gs_alv-vbeln
+         AND posnr = @gs_alv-posnr.
+
+      ls_zsd-mandt  = sy-mandt.
+      ls_zsd-vbeln  = gs_alv-vbeln.
+      ls_zsd-posnr  = gs_alv-posnr.
+      ls_zsd-gjahr  = sy-datum(4).
+      ls_zsd-status = 'E'.
+      ls_zsd-budat  = sy-datum.
+      ls_zsd-ernam  = sy-uname.
+      APPEND ls_zsd TO lt_zsd.
       CONTINUE.
     ENDIF.
 
@@ -198,7 +368,7 @@ FORM post_fi.
     lv_last_num = lv_last_num + 1.
     lv_num_str  = lv_last_num.
 
-    " ZSD_ORDER에 기존 행(예: AX_TEXT만 미리 저장된 행)이 있는지 조회해 기존 값 보존
+    " 기존 ZSD_ORDER 행(예: AX_TEXT만 먼저 저장된 행)이 있으면 보존하면서 갱신
     CLEAR ls_zsd.
     SELECT SINGLE *
       INTO @ls_zsd
@@ -206,18 +376,15 @@ FORM post_fi.
      WHERE vbeln = @gs_alv-vbeln
        AND posnr = @gs_alv-posnr.
 
-    " 전표 생성 결과 및 처리 이력 필드 세팅
     ls_zsd-mandt  = sy-mandt.
     ls_zsd-vbeln  = gs_alv-vbeln.
     ls_zsd-posnr  = gs_alv-posnr.
-    CONCATENATE '90' lv_num_str INTO ls_zsd-belnr. " 예: 9000000001
-    ls_zsd-gjahr  = sy-datum(4).                   " 회계연도(YYYY)
-    ls_zsd-status = 'C'.                           " 처리 완료 상태('C')
-    ls_zsd-budat  = sy-datum.                      " 전기일(현재 일자)
-    ls_zsd-ernam  = sy-uname.                      " 처리자(현재 사용자)
+    CONCATENATE '90' lv_num_str INTO ls_zsd-belnr.
+    ls_zsd-gjahr  = sy-datum(4). " 현재 연도(YYYY)
+    ls_zsd-status = 'C'.         " 처리 완료 상태
+    ls_zsd-budat  = sy-datum.    " 전기일(오늘 날짜)
+    ls_zsd-ernam  = sy-uname.    " 처리자(현재 사용자 ID)
 
-    " 기존 AX_TEXT가 있다면 'FI미전기' 등 이전 상태 표기가 남지 않도록
-    " 확정된 전표/상태 기준으로 규칙 적요를 재생성하고 50자 제한 적용
     IF ls_zsd-ax_text IS NOT INITIAL.
       CLEAR: ls_alv_tmp, lv_raw_ax, lv_clean_ax.
       ls_alv_tmp        = gs_alv.
@@ -239,25 +406,22 @@ FORM post_fi.
       ENDIF.
     ENDIF.
 
-    " 일괄 저장용 테이블에 적재 및 성공 건수 카운트
     APPEND ls_zsd TO lt_zsd.
     lv_cnt_ok = lv_cnt_ok + 1.
   ENDLOOP.
 
-  " [5단계] 대상 건이 있으면 ZSD_ORDER에 일괄 저장(MODIFY) 후 커밋
   IF lt_zsd IS NOT INITIAL.
     MODIFY zsd_order FROM TABLE @lt_zsd.
     IF sy-subrc = 0.
       COMMIT WORK AND WAIT.
-      " (참고: I01의 USER_COMMAND_0100에서 get_data 후 refresh_grid가 이어지므로
-      "  중복 호출 여부는 호출 흐름에 맞춰 관리하면 더 깔끔합니다.)
-      PERFORM refresh_grid.
+      " 화면 갱신은 I01 USER_COMMAND_0100의 get_data -> refresh_grid 흐름에서 일괄 처리
 
       lv_ok_str   = lv_cnt_ok.
+      lv_err_str  = lv_cnt_err.
       lv_skip_str = lv_cnt_skip.
-      CONDENSE: lv_ok_str, lv_skip_str.
-      CONCATENATE lv_ok_str '건 전표 생성 완료 (기처리' lv_skip_str '건 제외)'
-        INTO lv_msg SEPARATED BY space.
+      CONDENSE: lv_ok_str, lv_err_str, lv_skip_str NO-GAPS.
+
+      lv_msg = |전표 처리 완료: 정상 { lv_ok_str }건, 오류 { lv_err_str }건, 기처리 제외 { lv_skip_str }건|.
       MESSAGE lv_msg TYPE 'S'.
     ELSE.
       ROLLBACK WORK.
@@ -268,7 +432,6 @@ FORM post_fi.
   ENDIF.
 
 ENDFORM.
-
 *----------------------------------------------------------------------*
 * 4. AX 적요 생성 루틴 (AI 호출 -> 규칙 Fallback -> 50자 제한 -> DB 저장)
 *----------------------------------------------------------------------*
