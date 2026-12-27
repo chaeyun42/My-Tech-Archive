@@ -40,6 +40,9 @@ TYPES: BEGIN OF ty_alv,
          budat   TYPE zsd_order-budat,   " 회계 전기일
          ernam   TYPE zsd_order-ernam,   " 처리자 사용자 ID
          ax_text TYPE zsd_order-ax_text, " 규칙/AI(AX) 생성 회계 적요 (SGTXT 기준 길이 유의)
+         werks   TYPE vbap-werks,       " 플랜트
+         lgort   TYPE vbap-lgort,       " 저장위치
+         mm_ok   TYPE c LENGTH 1,       " MM 가용성 체크 결과(Y/N/E)
        END OF ty_alv.
 
 *----------------------------------------------------------------------*
