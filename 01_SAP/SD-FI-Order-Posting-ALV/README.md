@@ -30,7 +30,7 @@ SD 주문 조회 결과를 바탕으로 모의 FI 전표 채번·상태 저장�
 
 ## 5. 실행 화면 캡처
 
-<img width="846" height="139" alt="result-alv" src="https://github.com/user-attachments/assets/c4419b57-ea68-4756-aa9d-ceb9aa0a0417" />
+<img width="1234" height="150" alt="스크린샷 2026-12-27 122933" src="https://github.com/user-attachments/assets/dfcf77c2-efe2-4777-ba35-17b8d2e59f3b" />
 
 - 초록(`'C'`, `90...` 채번), 빨강(`'E'`, 미채번), 노랑(미처리) 신호등 및 상태바 결과 확인
 
