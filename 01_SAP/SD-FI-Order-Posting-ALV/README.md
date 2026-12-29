@@ -46,7 +46,7 @@ SD 주문 조회 결과를 바탕으로 MM 재고 가용성 선검증과 FI 사�
 
 - 행 더블클릭 시 주문·고객·자재·수량·금액·전표 상태 요약 팝업 확인
 
-<img width="603" height="398" alt="8882번 주문의 미전기 항목과 ax_text 누락 여부 알려줘" src="https://github.com/user-attachments/assets/7161ba5e-1dfa-4db9-b51c-869cb61dde89" />
+<img width="335" height="217" alt="스크린샷 2026-12-29 175623" src="https://github.com/user-attachments/assets/b759391c-3904-4f18-b68d-d65b0aa83871" />
 
 - **Text-to-SQL 정상 조회 (`8882`):** 미전기(`E`) 2건 조회, 품목 `20`의 `ax_text` 누락(`None`) 탐지 및 `CHECK_FI_PRECONDITIONS` 진단 출력
 
